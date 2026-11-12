@@ -1,0 +1,16 @@
+[Unit]
+Description=Denial native window protocol compatibility for computer-use-linux
+After=graphical-session.target denial-session.target
+PartOf=graphical-session.target
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=%h/.local/bin/denial-mcp-dbus
+Restart=on-failure
+RestartSec=3
+UMask=0077
+KillMode=control-group
+TimeoutStopSec=5
+
+[Install]
+WantedBy=graphical-session.target

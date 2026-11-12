@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+"""Bounded, private, niri-compatible newline JSON IPC server for Denial."""
+
+import concurrent.futures
+import json
+import os
+from pathlib import Path
+import signal
+import socket
+import stat
+import subprocess
+import sys
+
+BIN = Path(__file__).resolve().parent
+XDG = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"))
+WL = Path(os.environ.get("WAYLAND_DISPLAY", "wayland-1")).name
+SOCK = XDG / f"niri.{WL}.sock"
+LIMIT = 65536
+
+
+def run_shim(args):
+    r = subprocess.run(
+        [str(BIN / "niri")] + args, capture_output=True, text=True, timeout=45
+    )
+    if r.returncode:
+        raise RuntimeError(r.stderr.strip()[:600] or "shim failed")
+    return r.stdout
+
+
+def handle(req):
+    # Serde unit enum requests are JSON STRINGS, not single-key objects.
+    if isinstance(req, str):
+        kind, val = req, None
+    elif isinstance(req, dict) and len(req) == 1:
+        kind, val = next(iter(req.items()))
+    else:
+        return {"Err": "expected a niri request string or tagged action"}
+    if kind == "Version":
+        return {"Ok": {"Version": "25.05-denial-bridge-v3"}}
+    kinds = {
+        "Windows": "windows",
+        "Workspaces": "workspaces",
+        "Outputs": "outputs",
+        "FocusedWindow": "focused-window",
+    }
+    if kind in kinds:
+        args = ["msg", "--json", kinds[kind]]
+        if kind == "Windows":
+            args.append("--metadata-only")
+        return {"Ok": {kind: json.loads(run_shim(args))}}
+    if kind == "Action" and isinstance(val, dict) and len(val) == 1:
+        act, params = next(iter(val.items()))
+        if (
+            act == "FocusWindow"
+            and isinstance(params, dict)
+            and type(params.get("id")) is int
+            and 0 <= params["id"] <= 2**53 - 1
+        ):
+            run_shim(["action", "focus-window", "--id", str(params["id"])])
+            return {"Ok": "Handled"}
+    return {"Err": f"unsupported request/action: {kind}"}
+
+
+def client(conn):
+    with conn:
+        conn.settimeout(50)
+        with conn.makefile("rwb") as f:
+            while True:
+                line = f.readline(LIMIT + 1)
+                if not line:
+                    break
+                if len(line) > LIMIT:
+                    f.write(b'{"Err":"request too large"}\n')
+                    f.flush()
+                    break
+                if not line.strip():
+                    continue
+                try:
+                    reply = handle(json.loads(line))
+                except Exception as e:
+                    reply = {"Err": str(e)[:800]}
+                f.write((json.dumps(reply, ensure_ascii=False) + "\n").encode())
+                f.flush()
+
+
+def serve():
+    os.umask(0o077)
+    if SOCK.exists() or SOCK.is_symlink():
+        if not stat.S_ISSOCK(SOCK.lstat().st_mode):
+            raise RuntimeError(f"refusing to replace non-socket {SOCK}")
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+            probe.settimeout(0.2)
+            try:
+                probe.connect(str(SOCK))
+            except (ConnectionRefusedError, FileNotFoundError):
+                SOCK.unlink(missing_ok=True)
+            else:
+                raise RuntimeError("bridge already running")
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    srv.bind(str(SOCK))
+    SOCK.chmod(0o600)
+    inode = SOCK.stat().st_ino
+    srv.listen(8)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    signal.signal(signal.SIGINT, lambda *_: sys.exit(0))
+    print(f"niri-denial IPC listening on {SOCK}", flush=True)
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=8)
+    # Bound accepted connections as well as workers to avoid an unbounded queue.
+    import threading
+
+    slots = threading.BoundedSemaphore(8)
+
+    def bounded(c):
+        try:
+            client(c)
+        except (OSError, ValueError):
+            pass
+        finally:
+            slots.release()
+
+    try:
+        while True:
+            conn, _ = srv.accept()
+            if not slots.acquire(blocking=False):
+                conn.close()
+                continue
+            pool.submit(bounded, conn)
+    finally:
+        srv.close()
+        pool.shutdown(wait=False, cancel_futures=True)
+        if SOCK.exists() and SOCK.stat().st_ino == inode:
+            SOCK.unlink()
+
+
+if __name__ == "__main__":
+    serve()

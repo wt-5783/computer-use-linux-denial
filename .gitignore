@@ -1,0 +1,27 @@
+# Host state, credentials-adjacent metadata, and local development history
+/backups/
+/reports/
+/.research/
+*.log
+.env
+.env.*
+
+# Generated Python/C artifacts
+__pycache__/
+*.py[cod]
+/bin/denial-click
+/bin/denial-components
+/lib/denial-match.so
+.venv/
+
+# Denial's machine-specific SDK resolution and generated plugin build files
+/native_plugin/.dart_tool/
+/native_plugin/build/
+/native_plugin/.flutter-plugins*
+/native_plugin/pubspec_overrides.yaml
+/native_plugin/pubspec.lock
+
+# Editors
+.vscode/
+.idea/
+.DS_Store

@@ -1,0 +1,185 @@
+#!/usr/bin/env python3
+"""Explicit GNOME window-control protocol compatibility for Denial, not GNOME Shell.
+
+Own both protocol names on the same connection, only when native plugin is live
+and no real GNOME Shell owns either. No process replacement or owner spoofing.
+"""
+
+from concurrent.futures import ThreadPoolExecutor
+import json
+from pathlib import Path
+import sys
+import threading
+import time
+
+LIB = Path(__file__).resolve().parent.parent / "lib"
+sys.path.insert(
+    0, str(LIB / "denial-bridge" if (LIB / "denial-bridge").is_dir() else LIB)
+)
+from denial_bridge import (
+    native_state,
+    native_call,
+    native_window_infos,
+    ensure_input_allowed,
+    round_pixel,
+)
+import gi
+
+gi.require_version("Gio", "2.0")
+from gi.repository import Gio, GLib, GLibUnix
+
+SERVICE = "dev.avifenesh.ComputerUseLinux.WindowControl"
+OBJECT = "/dev/avifenesh/ComputerUseLinux/WindowControl"
+XML = f"""<node><interface name="{SERVICE}">
+<method name="ListWindows"><arg type="s" direction="out"/></method>
+<method name="ActivateWindow"><arg type="t" direction="in"/><arg type="b" direction="out"/><arg type="s" direction="out"/></method>
+<method name="MoveWindow"><arg type="t" direction="in"/><arg type="i" direction="in"/><arg type="i" direction="in"/><arg type="b" direction="out"/><arg type="s" direction="out"/></method>
+<method name="ResizeWindow"><arg type="t" direction="in"/><arg type="i" direction="in"/><arg type="i" direction="in"/><arg type="b" direction="out"/><arg type="s" direction="out"/></method>
+<method name="GetMonitorLayout"><arg type="s" direction="out"/></method>
+<method name="ShowIndicator"><arg type="s" direction="in"/><arg type="u" direction="in"/></method>
+<method name="HideIndicator"><arg type="b" direction="out"/></method>
+<method name="GetIndicatorState"><arg type="s" direction="out"/></method>
+</interface></node>"""
+
+
+def dispatch(method, args):
+    state = native_state()
+    if state is None:
+        raise RuntimeError("Denial native plugin unavailable")
+    if method == "ListWindows":
+        return GLib.Variant(
+            "(s)", (json.dumps(native_window_infos(state), ensure_ascii=False),)
+        )
+    if method == "GetMonitorLayout":
+        outputs = state["outputs"]
+        rows = [
+            {
+                "index": o["monitor_id"],
+                "x": round_pixel(o["x"] * o["scale"]),
+                "y": round_pixel(o["y"] * o["scale"]),
+                "width": round_pixel(o["width"] * o["scale"]),
+                "height": round_pixel(o["height"] * o["scale"]),
+                "scale": o["scale"],
+                "primary": i == 0,
+            }
+            for i, o in enumerate(outputs)
+        ]
+        return GLib.Variant("(s)", (json.dumps(rows),))
+    if method == "ShowIndicator":
+        return GLib.Variant("()", ())
+    if method == "HideIndicator":
+        return GLib.Variant("(b)", (False,))
+    if method == "GetIndicatorState":
+        return GLib.Variant(
+            "(s)",
+            (json.dumps({"shown": False, "backend": "denial", "supported": False}),),
+        )
+    ensure_input_allowed()
+    if state["locked"] or state["overlay"]:
+        raise RuntimeError("session locked or shell overlay active")
+    target = args[0]
+    w = next((w for w in state["windows"] if w["id"] == target), None)
+    if w is None:
+        raise ValueError("unknown/closed native window id; refresh window list")
+    if method == "ActivateWindow":
+        result = native_call("focus", id=target)
+        if result["focused_window_id"] != target:
+            raise RuntimeError("native focus unverified")
+    elif method in ("MoveWindow", "ResizeWindow"):
+        scales = {o["scale"] for o in state["outputs"]}
+        if len(scales) != 1:
+            raise RuntimeError("mixed-scale window coordinates unavailable")
+        scale = next(iter(scales))
+        if method == "MoveWindow":
+            fields = {"x": args[1] / scale, "y": args[2] / scale}
+        else:
+            if args[1] <= 0 or args[2] <= 0:
+                raise ValueError("size must be positive")
+            fields = {"width": args[1] / scale, "height": args[2] / scale}
+        native_call("configure", id=target, **fields)
+    else:
+        raise ValueError("unsupported compatibility method")
+    return GLib.Variant(
+        "(bs)", (True, f"{method} confirmed by Denial native window state")
+    )
+
+
+def main():
+    if native_state() is None:
+        raise RuntimeError("native Denial plugin is not available")
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    # Never replace an existing shell or extension. Both requests use DO_NOT_QUEUE.
+    acquired = []
+    for name in ("org.gnome.Shell", SERVICE):
+        r = bus.call_sync(
+            "org.freedesktop.DBus",
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+            "RequestName",
+            GLib.Variant("(su)", (name, 4)),
+            GLib.VariantType.new("(u)"),
+            Gio.DBusCallFlags.NONE,
+            2000,
+            None,
+        )
+        if r.unpack()[0] not in (1, 4):
+            raise RuntimeError(
+                f"{name} is already owned; compatibility bridge not started"
+            )
+        acquired.append(name)
+    pool = ThreadPoolExecutor(max_workers=4)
+    slots = threading.BoundedSemaphore(8)
+
+    def handle(conn, sender, path, iface, method, parameters, invocation):
+        if not slots.acquire(blocking=False):
+            invocation.return_dbus_error(
+                SERVICE + ".Busy", "too many concurrent requests"
+            )
+            return
+
+        def work():
+            try:
+                result = dispatch(method, parameters.unpack())
+            except Exception as e:
+                if method in ("ActivateWindow", "MoveWindow", "ResizeWindow"):
+                    result = GLib.Variant("(bs)", (False, str(e)))
+                else:
+                    GLib.idle_add(
+                        lambda msg=str(e): (
+                            invocation.return_dbus_error(SERVICE + ".Unavailable", msg),
+                            False,
+                        )[1]
+                    )
+                    return
+            finally:
+                slots.release()
+            GLib.idle_add(lambda: (invocation.return_value(result), False)[1])
+
+        pool.submit(work)
+
+    info = Gio.DBusNodeInfo.new_for_xml(XML).interfaces[0]
+    reg = bus.register_object(OBJECT, info, handle, None, None)
+    loop = GLib.MainLoop()
+    GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, 15, lambda: (loop.quit(), False)[1])
+    print("Denial native MCP window-control compatibility endpoint ready", flush=True)
+    try:
+        loop.run()
+    finally:
+        bus.unregister_object(reg)
+        pool.shutdown(wait=False, cancel_futures=True)
+        for name in reversed(acquired):
+            bus.call_sync(
+                "org.freedesktop.DBus",
+                "/org/freedesktop/DBus",
+                "org.freedesktop.DBus",
+                "ReleaseName",
+                GLib.Variant("(s)", (name,)),
+                None,
+                Gio.DBusCallFlags.NONE,
+                1000,
+                None,
+            )
+
+
+if __name__ == "__main__":
+    main()
