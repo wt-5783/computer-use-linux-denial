@@ -1,52 +1,73 @@
-# 开发与项目布局
+# 开发与验证指南
 
-| 位置 | 用途 |
-| --- | --- |
-| `native_plugin/lib/bridge.dart` | Denial 插件：公开 SDK 原生窗口事件与私有端点 |
-| `bin/denial-mcp-dbus` | 原版 MCP 的 D-Bus 窗口协议兼容层 |
-| `bin/niri`、`bin/niri-ipcd` | niri CLI 与 IPC 兼容层 |
-| `bin/denial-wm`、`bin/denial-toplevels` | 底层 Wayland 捕获及诊断工具 |
-| `lib/denial_bridge.py` | 私有 IPC、原生状态、坐标与状态文件处理 |
-| `lib/*.c` | 图像匹配、连通域和特定内核的校准指针 |
-| `systemd/` | 用户会话服务 |
-| `tests/` | 无桌面单元测试与手动 GTK 集成 fixture |
-| `build.py`、`Makefile` | 不安装、不操作桌面的构建检查入口 |
-| `install_native.py` | 编译、激活匹配的 Denial 插件并安装外挂 |
-| `install.py` | 仅更新外部适配器和用户服务 |
+## 目录结构
 
-## Python/C 检查
-
-需要 C 编译器、make、Python 3.10+、Pillow、PyGObject/Gio。例如 Ubuntu 开发环境：
-
-```bash
-sudo apt-get install build-essential make python3-gi python3-pil
-make check PYTHON=/usr/bin/python3
+```text
+.
+├── plugins.yaml                          # Denial Plugin Manager 目录入口
+├── Makefile                              # 常用本地检查与应用命令
+├── plugins/
+│   └── computer_use_linux_denial/
+│       ├── analysis_options.yaml         # 严格静态分析规则
+│       ├── pubspec.yaml                  # 插件元数据与 SDK 约束
+│       ├── lib/
+│       │   ├── computer_use_linux_denial.dart
+│       │   └── src/
+│       └── test/
+└── docs/
 ```
 
-使用发行版 Python，确保可以导入 `gi`。部分独立 Python/Conda 环境无法看到发行版的 PyGObject。
+## 1. 准备本机 Denial 构建工具链
 
-`make build` 只生成被 Git 忽略的 C 产物；`make test` 构建后运行单元测试；`make check` 另检查 Python 语法。三者不会安装服务、激活插件或操作桌面。
-
-## 原生插件
-
-编辑 `native_plugin/` 原始源码，使用目标机器版本匹配的 Denial Plugin Manager。安装器按其配置生成 `pubspec_overrides.yaml`，不要提交该文件或随意换成另一套 Flutter/Denial SDK。
+确保已安装与当前 Denial 版本匹配的 `denial-plugin-manager`，并执行一次：
 
 ```bash
-./install_native.py
+denial-plugins prepare
 ```
 
-此命令会构建并激活插件组合，再安装外挂和重启两个外挂用户服务。原生插件必须持续位于选择的组合中，且保留本地源码目录供后续重建。`./install.py` 不重新编译 Dart 插件。
-
-## 手动集成 fixture
-
-在专门用于验证的当前图形会话运行：
+运行本地完整检查（自动读取 `~/.local/state/denial/plugins/configuration.json` 生成临时 `pubspec_overrides.yaml`，该文件已被 `.gitignore` 忽略）：
 
 ```bash
-GDK_BACKEND=wayland python3 tests/gtk_fixture.py "$XDG_RUNTIME_DIR/denial-bridge/fixture"
+make check
 ```
 
-它创建两个同标题/同内容 GTK3 窗口，将应用侧焦点与尺寸写入该目录。可向 `command.json` 写入 `{"action":"quit"}` 退出；另支持 `minimize`、`present`、`maximize`、`fullscreen`、`unfullscreen` 及 `index`。这是交互测试，不属于 CI 或普通单元测试。
+包含：
+- `dart format --output=none --set-exit-if-changed lib test`
+- `dart analyze --fatal-infos lib test`
+- 4 组共 80 项纯 Dart 单元测试（`caller_policy_test.dart`、`control_client_test.dart`、`dbus_service_test.dart`、`window_protocol_test.dart`）
 
-## 提交内容
+## 2. 本地热编译并激活测试
 
-只提交源码、服务模板、说明和测试。`backups/`、`reports/`、`.research/`、SDK 覆盖、构建产物、缓存及环境文件均排除在版本控制之外。
+```bash
+make apply
+```
+
+`make apply` 会先删除本机开发用的 `pubspec_overrides.yaml`（确保与最终用户通过 Git 安装时的构建输入一致），再执行 `denial-plugins add` 和 `denial-plugins apply`。
+
+## 3. 现场验证清单
+
+在 Denial 图形会话中验证：
+
+```bash
+# 1. 确认插件运行中，且两个 D-Bus 名称均直接由 deniald 持有
+denial-plugins status
+busctl --user list | grep -E 'WindowControl|org\.gnome\.Shell'
+
+# 2. 确认调用方校验生效（busctl 必须被 AccessDenied 拒绝）
+busctl --user call dev.avifenesh.ComputerUseLinux.WindowControl \
+  /dev/avifenesh/ComputerUseLinux/WindowControl \
+  dev.avifenesh.ComputerUseLinux.WindowControl ListWindows
+
+# 3. 确认 computer-use-linux 识别并读写正常
+env -u NO_AT_BRIDGE computer-use-linux doctor
+env -u NO_AT_BRIDGE computer-use-linux windows
+env -u NO_AT_BRIDGE computer-use-linux screenshot
+```
+
+## 4. CI 说明
+
+`.github/workflows/check.yml` 在无 Denial SDK 与无图形会话的 Ubuntu Runner 上运行：
+- 校验全部 Dart 文件格式；
+- 隔离测试全部 4 个纯 Dart 核心模块（`caller_policy`、`control_client`、`window_protocol`、`dbus_service`）的 `dart analyze --fatal-infos` 及全部单元测试。
+
+Flutter/Denial SDK 层的编译与实机验证需在安装有匹配 Denial 构建套件的目标环境中运行 `make check` 和 `make apply`。

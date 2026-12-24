@@ -1,4 +1,4 @@
-# Host state, credentials-adjacent metadata, and local development history
+# Local backups, private test reports, and scratch metadata
 /backups/
 /reports/
 /.research/
@@ -6,22 +6,14 @@
 .env
 .env.*
 
-# Generated Python/C artifacts
-__pycache__/
-*.py[cod]
-/bin/denial-click
-/bin/denial-components
-/lib/denial-match.so
-.venv/
-
 # Denial's machine-specific SDK resolution and generated plugin build files
-/native_plugin/.dart_tool/
-/native_plugin/build/
-/native_plugin/.flutter-plugins*
-/native_plugin/pubspec_overrides.yaml
-/native_plugin/pubspec.lock
+plugins/*/.dart_tool/
+plugins/*/build/
+plugins/*/.flutter-plugins*
+plugins/*/pubspec_overrides.yaml
+plugins/*/pubspec.lock
 
-# Editors
+# Editors & OS
 .vscode/
 .idea/
 .DS_Store

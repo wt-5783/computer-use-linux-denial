@@ -9,13 +9,44 @@ permissions:
   contents: read
 
 jobs:
-  python-and-c:
+  dart-core:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: Install test dependencies
+
+      - uses: dart-lang/setup-dart@v1
+        with:
+          sdk: stable
+
+      - name: Verify Dart formatting
+        run: >-
+          dart format --output=none --set-exit-if-changed
+          plugins/computer_use_linux_denial/lib
+          plugins/computer_use_linux_denial/test
+
+      - name: Analyze and run headless pure-Dart unit tests
         run: |
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends build-essential make python3-gi python3-pil
-      - name: Build and test without a desktop session
-        run: make check PYTHON=/usr/bin/python3
+          set -euo pipefail
+          STAGE="$(mktemp -d)"
+          trap 'rm -rf "$STAGE"' EXIT
+          mkdir -p "$STAGE/lib/src" "$STAGE/test"
+          cp plugins/computer_use_linux_denial/analysis_options.yaml "$STAGE/"
+          cp plugins/computer_use_linux_denial/lib/src/caller_policy.dart "$STAGE/lib/src/"
+          cp plugins/computer_use_linux_denial/lib/src/control_client.dart "$STAGE/lib/src/"
+          cp plugins/computer_use_linux_denial/lib/src/window_protocol.dart "$STAGE/lib/src/"
+          cp plugins/computer_use_linux_denial/lib/src/dbus_service.dart "$STAGE/lib/src/"
+          cp plugins/computer_use_linux_denial/test/*_test.dart "$STAGE/test/"
+          cat > "$STAGE/pubspec.yaml" <<'EOF'
+          name: computer_use_linux_denial
+          publish_to: none
+          environment:
+            sdk: '>=3.5.0 <4.0.0'
+          dependencies:
+            dbus: ^0.7.14
+          EOF
+          cd "$STAGE"
+          dart pub get
+          dart analyze --fatal-infos lib test
+          for t in test/*_test.dart; do
+            dart "$t"
+          done

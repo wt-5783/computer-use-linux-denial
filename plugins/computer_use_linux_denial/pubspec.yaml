@@ -1,0 +1,27 @@
+name: computer_use_linux_denial
+description: >-
+  Native window-control D-Bus bridge for computer-use-linux on Denial,
+  exposing exact window IDs, PIDs, geometry, focus, move, and resize.
+publish_to: none
+version: 0.1.0
+
+environment:
+  sdk: ^3.13.0
+  flutter: '>=3.50.0'
+
+dependencies:
+  dbus: ^0.7.14
+  denial_flutter_sdk: '0.0.0'
+  denial_sdk: '0.0.0'
+  flutter:
+    sdk: flutter
+  flutter_riverpod: ^3.3.2
+
+denial_plugin:
+  schema: 1
+  name: Computer Use Linux for Denial
+  provides:
+    - contract: package:denial_flutter_sdk/surfaces.dart#ShellSurface
+      count: 1
+    - contract: package:denial_flutter_sdk/plugin_settings.dart#ShellSettingsPage
+      count: 1

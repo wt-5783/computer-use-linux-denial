@@ -1,22 +1,31 @@
-PYTHON ?= python3
-DART ?= dart
+PLUGIN_DIR := plugins/computer_use_linux_denial
+DENIAL_CFG := $(HOME)/.local/state/denial/plugins/configuration.json
+DART ?= $(shell python3 -c "import json, os; p=os.path.expanduser('$(DENIAL_CFG)'); print(json.load(open(p))['dart'] if os.path.exists(p) else 'dart')")
+FLUTTER ?= $(shell python3 -c "import json, os; p=os.path.expanduser('$(DENIAL_CFG)'); print(json.load(open(p))['flutter'] if os.path.exists(p) else 'flutter')")
+RUNTIME ?= $(shell python3 -c "import json, os; p=os.path.expanduser('$(DENIAL_CFG)'); print(json.load(open(p))['runtime'] if os.path.exists(p) else '')")
 
-.PHONY: build test check check-native-policy install install-native
+.PHONY: setup-overrides format format-check analyze test check apply
 
-build:
-	$(PYTHON) build.py
+setup-overrides:
+	@test -n "$(RUNTIME)" || (echo "Denial build kit not found. Run 'denial-plugins prepare' first." >&2; exit 1)
+	@printf 'dependency_overrides:\n  denial_sdk:\n    path: %s/packages/denial_sdk\n  denial_flutter_sdk:\n    path: %s/packages/denial_flutter_sdk\n' "$(RUNTIME)" "$(RUNTIME)" > "$(PLUGIN_DIR)/pubspec_overrides.yaml"
+	@cd "$(PLUGIN_DIR)" && ("$(FLUTTER)" pub get --offline || "$(FLUTTER)" pub get)
 
-test: build
-	$(PYTHON) -m unittest discover -s tests -v
+format:
+	@cd "$(PLUGIN_DIR)" && "$(DART)" format lib test
 
-check: test
-	$(PYTHON) -m py_compile build.py install.py install_native.py lib/denial_bridge.py lib/denial_input.py bin/wtype bin/denial-wm bin/denial-toplevels bin/denial-mcp-dbus bin/niri bin/niri-ipcd
+format-check:
+	@cd "$(PLUGIN_DIR)" && "$(DART)" format --output=none --set-exit-if-changed lib test
 
-check-native-policy:
-	$(DART) tests/native_text_policy_test.dart
+analyze: setup-overrides
+	@cd "$(PLUGIN_DIR)" && "$(DART)" analyze --fatal-infos lib test
 
-install:
-	$(PYTHON) install.py
+test: setup-overrides
+	@cd "$(PLUGIN_DIR)" && set -e; for t in test/*_test.dart; do "$(DART)" "$$t"; done
 
-install-native:
-	$(PYTHON) install_native.py
+check: format-check analyze test
+
+apply:
+	@rm -f "$(PLUGIN_DIR)/pubspec_overrides.yaml"
+	@denial-plugins add "$(CURDIR)/$(PLUGIN_DIR)"
+	@denial-plugins apply
