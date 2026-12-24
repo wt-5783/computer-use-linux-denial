@@ -43,6 +43,11 @@ def install(src, dst, mode):
 
 from build import build_helpers
 
+# Never replace an unrelated user-provided wtype command.
+input_shim = bin_dir / "wtype"
+if input_shim.exists() and b"from denial_input import is_mcp_caller" not in input_shim.read_bytes():
+    raise RuntimeError(f"Refusing to overwrite unrelated {input_shim}; resolve PATH explicitly first")
+
 build_helpers()
 run([sys.executable, "-m", "unittest", "discover", "-s", str(root / "tests")])
 for name in [
@@ -53,9 +58,10 @@ for name in [
     "niri",
     "niri-ipcd",
     "denial-mcp-dbus",
+    "wtype",
 ]:
     install(root / "bin" / name, bin_dir / name, 0o755)
-for name in ["denial_bridge.py", "denial-match.so"]:
+for name in ["denial_bridge.py", "denial_input.py", "denial-match.so"]:
     install(root / "lib" / name, lib_dir / name, 0o644)
 for unit in ["niri-ipcd.service", "denial-mcp-dbus.service"]:
     install(root / "systemd" / unit, unit_dir / unit, 0o644)

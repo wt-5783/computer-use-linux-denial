@@ -6,12 +6,13 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:denial_sdk/composition.dart';
-import 'package:denial_flutter_sdk/models.dart';
 import 'package:denial_flutter_sdk/platform.dart';
 import 'package:denial_flutter_sdk/state.dart';
 import 'package:denial_flutter_sdk/surfaces.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import 'text_policy.dart';
 
 @Provides(ShellSurface)
 final class ComputerUseBridge implements ShellSurface {
@@ -49,6 +50,9 @@ class _EndpointState extends ConsumerState<_Endpoint> {
   ServerSocket? _server;
   String? _path;
   StreamSubscription<int>? _activation;
+  StreamSubscription<DenialTextInputState>? _textInputSubscription;
+  DenialTextInputState? _textInput;
+  final _usedTextRequests = <String>{};
   int? _focused;
   int _revision = 0;
   final _clients = <Socket>{};
@@ -64,6 +68,9 @@ class _EndpointState extends ConsumerState<_Endpoint> {
     _activation = bridge.windowActivations.listen((id) {
       _focused = id;
       _revision++;
+    });
+    _textInputSubscription = bridge.textInputStates.listen((state) {
+      _textInput = state;
     });
     unawaited(_start());
   }
@@ -143,6 +150,15 @@ class _EndpointState extends ConsumerState<_Endpoint> {
       'focus_known': _focused != null,
       'focused_window_id': blocked ? null : focus,
       'activation_revision': _revision,
+      'text_input': _textInput == null
+          ? null
+          : {
+              'active': _textInput!.active,
+              'legacy': _textInput!.legacy,
+              'activation_serial': _textInput!.activationSerial,
+              'content_hint': _textInput!.contentHint,
+              'content_purpose': _textInput!.contentPurpose,
+            },
       'locked': shell.locked,
       'overlay': blocked,
       'windows': [
@@ -197,7 +213,7 @@ class _EndpointState extends ConsumerState<_Endpoint> {
       (data) async {
         if (handled) return;
         bytes.addAll(data);
-        if (bytes.length > 8192) {
+        if (bytes.length > 512 * 1024) {
           socket.destroy();
           return;
         }
@@ -256,6 +272,42 @@ class _EndpointState extends ConsumerState<_Endpoint> {
     if (window == null || !window.isUserApp)
       throw StateError('Unknown application window');
     final bridge = ref.read(denialBridgeProvider);
+    if (req['method'] == 'type_text') {
+      final before = _state();
+      final request = validateNativeTextRequest(req, before);
+      if (_usedTextRequests.contains(request.requestId)) {
+        throw StateError(
+          'Text request identity already used; input not replayed',
+        );
+      }
+      // Mark before dispatch. A lost reply or failed observation is never a
+      // reason to send the same input twice. Keep this bounded and session-local.
+      if (_usedTextRequests.length >= 256) {
+        _usedTextRequests.remove(_usedTextRequests.first);
+      }
+      _usedTextRequests.add(request.requestId);
+      bridge.sendKeyboardText(request.text);
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      final after = _state();
+      if (after['focused_window_id'] != request.windowId ||
+          after['activation_revision'] != before['activation_revision'] ||
+          after['locked'] != false ||
+          after['overlay'] != false) {
+        throw StateError(
+          'Focus changed after dispatch; outcome unverified, do not replay',
+        );
+      }
+      return {
+        ...after,
+        'text_delivery': {
+          'backend': 'denial-native-text-input',
+          'request_id': request.requestId,
+          'window_id': request.windowId,
+          'dispatched': true,
+          'verified': false,
+        },
+      };
+    }
     if (req['method'] == 'focus') {
       final outputs =
           ref.read(displayLayoutProvider)?.outputs ?? <DisplayOutput>[];
@@ -325,6 +377,7 @@ class _EndpointState extends ConsumerState<_Endpoint> {
   @override
   void dispose() {
     unawaited(_activation?.cancel());
+    unawaited(_textInputSubscription?.cancel());
     for (final c in _clients) {
       c.destroy();
     }

@@ -231,6 +231,43 @@ class Native(unittest.TestCase):
         self.assertEqual([w["idx"] for w in rows], [1, 2, 3, 4])
         self.assertEqual([w["idx"] for w in rows if w["is_active"]], [3])
 
+    def test_compositor_windows_enriches_pid_client_type_and_hot_reload_focus(self):
+        s = state()
+        s["focus_known"] = False
+        s["focused_window_id"] = None
+        meta = {
+            71: {"id": "71", "pid": 23610, "focused": True, "x11": False},
+            72: {"id": "72", "pid": 10719, "focused": False, "x11": True},
+        }
+        with (
+            patch.object(common, "activity", return_value={"locked": False}),
+            patch.object(common, "compositor_windows_by_id", return_value=meta),
+        ):
+            rows = common.native_window_infos(s)
+        self.assertEqual(rows[0]["pid"], 23610)
+        self.assertEqual(rows[0]["client_type"], "wayland")
+        self.assertTrue(rows[0]["focused"])
+        self.assertEqual(rows[1]["pid"], 10719)
+        self.assertEqual(rows[1]["client_type"], "x11")
+        self.assertFalse(rows[1]["focused"])
+
+    def test_overlay_clears_hot_reload_focus_fallback(self):
+        s = state()
+        s["focus_known"] = False
+        s["focused_window_id"] = None
+        meta = {71: {"id": "71", "pid": 23610, "focused": True, "x11": False}}
+        with (
+            patch.object(
+                common,
+                "activity",
+                return_value={"locked": False, "shell_captures_keyboard": True},
+            ),
+            patch.object(common, "compositor_windows_by_id", return_value=meta),
+        ):
+            rows = common.native_window_infos(s)
+        self.assertFalse(rows[0]["focused"])
+        self.assertEqual(rows[0]["pid"], 23610)
+
 
 if __name__ == "__main__":
     unittest.main()

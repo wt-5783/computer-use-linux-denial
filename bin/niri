@@ -23,6 +23,7 @@ from denial_bridge import (
     denial_call,
     native_state,
     native_call,
+    compositor_windows_by_id,
 )
 
 
@@ -169,6 +170,8 @@ def native_niri_windows(state):
         or a["locked"]
         or a.get("shell_captures_keyboard")
     )
+    compositor_meta = compositor_windows_by_id()
+    focus_known = bool(state.get("focus_known")) or state.get("focused_window_id") is not None
     result = []
     for w in state["windows"]:
         o = output_map.get(w["monitor_id"])
@@ -181,15 +184,25 @@ def native_niri_windows(state):
                 "tile_pos_in_workspace_view": [g["x"] - o["x"], g["y"] - o["y"]],
                 "window_offset_in_tile": [0.0, 0.0],
             }
+        meta = compositor_meta.get(w["id"]) or {}
+        raw_pid = meta.get("pid")
+        pid = raw_pid if isinstance(raw_pid, int) and not isinstance(raw_pid, bool) and raw_pid > 0 else None
+        if focus_known:
+            is_focused = w["id"] == state["focused_window_id"]
+        else:
+            on_active_ws = o is not None and (
+                bool(w.get("pinned")) or w.get("workspace_id") == o.get("active_workspace")
+            )
+            is_focused = bool(meta.get("focused")) and not w.get("minimized") and on_active_ws
         result.append(
             {
                 "id": w["id"],
                 "title": w["title"],
                 "app_id": w["app_id"],
-                "pid": None,
+                "pid": pid,
                 "workspace_id": w["monitor_id"] * 16 + w["workspace_id"],
                 "denial_workspace_id": w["workspace_id"],
-                "is_focused": not blocked and w["id"] == state["focused_window_id"],
+                "is_focused": not blocked and is_focused,
                 "is_urgent": False,
                 "is_minimized": w["minimized"],
                 "layout": layout,

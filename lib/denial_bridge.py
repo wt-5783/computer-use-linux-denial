@@ -179,7 +179,7 @@ def native_call(method="state", **params):
             or Path(f"/proc/{peer_pid}/comm").read_text().strip() != "deniald"
         ):
             raise RuntimeError("native endpoint is not hosted by current-user deniald")
-        s.sendall((json.dumps({"method": method, **params}) + "\n").encode())
+        s.sendall((json.dumps({"method": method, **params}, ensure_ascii=False) + "\n").encode())
         data = bytearray()
         while b"\n" not in data:
             chunk = s.recv(65536)
@@ -224,6 +224,25 @@ def round_pixel(value):
     return math.floor(value + 0.5) if value >= 0 else math.ceil(value - 0.5)
 
 
+def compositor_windows_by_id():
+    """Fetch compositor window metadata (pid, focused, x11) from deniald windows.get."""
+    try:
+        rows = denial_call("windows.get").get("windows", [])
+    except Exception:
+        return {}
+    by_id = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        raw_id = row.get("id")
+        try:
+            wid = int(raw_id)
+        except (TypeError, ValueError):
+            continue
+        by_id[wid] = row
+    return by_id
+
+
 def native_window_infos(state):
     """MCP desktop-pixel records from native scene geometry, without screenshots."""
     scales = {o["scale"] for o in state["outputs"]}
@@ -231,6 +250,10 @@ def native_window_infos(state):
     blocked = state["locked"] or state["overlay"]
     a = activity()
     blocked = blocked or a["locked"] or a.get("shell_captures_keyboard", False)
+    compositor_meta = compositor_windows_by_id()
+    focused_id = native_focused_id(state)
+    focus_known = bool(state.get("focus_known")) or focused_id is not None
+    output_map = {o["monitor_id"]: o for o in state["outputs"]}
     rows = []
     for w in state["windows"]:
         g = w.get("bounds")
@@ -239,18 +262,31 @@ def native_window_infos(state):
             if g and scale
             else None
         )
+        meta = compositor_meta.get(w["id"]) or {}
+        raw_pid = meta.get("pid")
+        pid = raw_pid if isinstance(raw_pid, int) and not isinstance(raw_pid, bool) and raw_pid > 0 else None
+        raw_x11 = meta.get("x11")
+        client_type = "x11" if raw_x11 is True else ("wayland" if raw_x11 is False else None)
+        if focus_known:
+            is_focused = focused_id == w["id"]
+        else:
+            o = output_map.get(w.get("monitor_id"))
+            on_active_ws = o is not None and (
+                bool(w.get("pinned")) or w.get("workspace_id") == o.get("active_workspace")
+            )
+            is_focused = bool(meta.get("focused")) and not w.get("minimized") and on_active_ws
         rows.append(
             {
                 "window_id": w["id"],
                 "title": w["title"],
                 "app_id": w["app_id"],
                 "wm_class": w["app_id"],
-                "pid": None,
+                "pid": pid,
                 "bounds": bounds,
                 "workspace": w["workspace_id"],
-                "focused": not blocked and native_focused_id(state) == w["id"],
+                "focused": not blocked and is_focused,
                 "hidden": w["minimized"],
-                "client_type": None,
+                "client_type": client_type,
                 "backend": "denial-native",
             }
         )

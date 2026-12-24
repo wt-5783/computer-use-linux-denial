@@ -1,6 +1,6 @@
 # Denial 的 computer-use-linux 外挂适配
 
-当前默认路径为 **独立 Denial 插件 + 外部协议兼容服务**。原生 Wayland 焦点查询不再最大化窗口，MCP 的 `move_window` / `resize_window` 已可操作 Denial 窗口。`@agent-sh/computer-use-linux` 两处 npm 安装均保持原样，Denial compositor 和 SDK 源码也未修改。
+当前默认路径为 **独立 Denial 插件 + 外部协议兼容服务**。原生 Wayland 焦点查询不再最大化窗口，MCP 的 `move_window` / `resize_window` 已可操作 Denial 窗口。另有仅供原版 MCP 进程使用的外部输入适配。`@agent-sh/computer-use-linux` 两处 npm 包均使用未修改的官方文件，Denial compositor 和 SDK 源码也未修改。
 
 ## 架构
 
@@ -8,6 +8,7 @@
 - `denial-mcp-dbus`：实现原版 MCP 已支持的窗口控制 D-Bus 协议，启用真正的 `ListWindows`、`ActivateWindow`、`MoveWindow`、`ResizeWindow`，并回读原生状态确认结果。
 - `niri` / `niri-ipcd`：仍提供兼容入口，有原生插件时同样直接读取原生窗口数据。
 - `denial-wm`：诊断、低层捕获和旧路径的显式备用工具。
+- 用户目录的 `wtype` shim + `denial_input.py`：仅在 Denial 且父进程为已知 npm 安装中的原版 MCP 二进制时生效；其他调用原样转发 `/usr/bin/wtype`。绕开 Denial 对普通 virtual-keyboard 客户端的限制，不改变 compositor 的输入授权策略。
 
 MCP 使用该兼容协议时会显示 **`gnome-shell-extension`**，这是原包固定的协议标签，实际 compositor 仍是 **Denial**。服务在同一连接申请 `org.gnome.Shell` 和 `dev.avifenesh.ComputerUseLinux.WindowControl`；绝不替换已有名称所有者，因此真实 GNOME 会话里不会抢占 Shell。它不实现完整 GNOME Shell，也不声称在运行 GNOME。
 
@@ -42,6 +43,19 @@ cd computer-use-linux-denial
 - 原生端点检查 socket 类型、同用户所有权、SO_PEERCRED 和 `deniald` 进程身份；端点按插件实例命名，通过原子 manifest 发现，避免旧实例清理新 socket。
 - 坏请求、关闭窗口、锁定、未知目标、无效尺寸及不可确认状态均拒绝；桌面命令在插件内串行化。
 
+## 输入兼容与升级
+
+2026-11-13 已验证 Pi 原生客户端、ZCode MCP、Codex MCP 使用官方 0.7.53。Pi 包和全局 CLI 是独立安装，两处都需更新。npm 12 可能拦截 postinstall，出现“包已更新、二进制未下载”；Pi 首次调用才会补下载。应在安装阶段完成官方 SHA-256 校验及二进制准备，并仅批准该包的安装脚本，而非放开所有依赖脚本。版本切换后 Pi `/reload`，其他宿主重连 MCP。
+
+输入适配不读取或修改剪贴板，不把文本放入进程参数：
+
+- 对经原生窗口焦点和 AT-SPI 活动窗口确认的可编辑字段，按光标/选区插入 Unicode 文本，并精确回读。
+- 没有 AT-SPI 可编辑接口但有原生 text-input-v3 端点时，Unicode 经独立插件调用公开 SDK `sendKeyboardText`，由 Rust broker 使用 `commit_string` / `done` 投递；支持原生 Kitty 等应用。校验焦点 revision、全局文本端点状态和内容类型，使用一次性请求标识；每次最多 4096 字节 UTF-8（运行版本原生消息的单字符串限制）。返回仅表示已投递，仍需应用回读。
+- 没有可编辑接口时，ASCII/换行/制表符仍经 ydotool 发送；临时关闭活动 Fcitx5/Rime 并回读、恢复原状态，避免 ASCII 被输入法转换。该路径需要 `/usr/bin/fcitx5-remote`，仍需应用侧回读。
+- AT-SPI 和原生文本端点均不可用时的 Unicode、密码字段、焦点歧义、探测超时或写入无法确认均安全拒绝；不盲目重试，不偷偷改用剪贴板。Xwayland/legacy 应用仍有明确边界，详见[设计及源码依据](docs/NATIVE_TEXT_INPUT.md)。
+- 原包仍将该命令标为 `wtype`，这是命令路由标签，不代表实际使用了 Wayland virtual-keyboard。不要只凭 `ok: true` 宣称输入内容正确。
+- 删除 `~/.local/bin/wtype` 可撤回输入 shim，原版 npm 安装和系统 `/usr/bin/wtype` 不受影响。安装器不会覆盖其他来源的同名用户命令。
+
 ## 使用
 
 原 MCP 的 `list_windows`、`activate_window`、`move_window`、`resize_window` 直接使用即可，无需修改 npm 或 MCP 配置。
@@ -73,6 +87,6 @@ systemctl --user status denial-mcp-dbus niri-ipcd
 make check
 ```
 
-构建及 40 项单元测试可在没有图形会话的环境运行；不会激活插件或发送桌面输入。详见 [开发说明](docs/DEVELOPMENT.md)。
+构建及 62 项 Python 单元测试可在没有图形会话的环境运行；另有 23 项纯 Dart 原生输入策略检查（`make check-native-policy`），不需要 Flutter 调试引擎；不会激活插件或发送桌面输入。详见 [开发说明](docs/DEVELOPMENT.md)。
 
 协议依据：[MCP GNOME backend](https://github.com/agent-sh/computer-use-linux/blob/main/src/windowing/backends/gnome.rs)、[窗口控制接口](https://github.com/agent-sh/computer-use-linux/blob/main/gnome-shell-extension/computer-use-linux%40avifenesh.dev/extension.js)。Denial SDK 与插件生命周期使用本机匹配版本的公开接口。
