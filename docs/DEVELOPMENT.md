@@ -4,16 +4,13 @@
 
 ```text
 .
-├── plugins.yaml                          # Denial Plugin Manager 目录入口
-├── Makefile                              # 常用本地检查与应用命令
-├── plugins/
-│   └── computer_use_linux_denial/
-│       ├── analysis_options.yaml         # 严格静态分析规则
-│       ├── pubspec.yaml                  # 插件元数据与 SDK 约束
-│       ├── lib/
-│       │   ├── computer_use_linux_denial.dart
-│       │   └── src/
-│       └── test/
+├── pubspec.yaml                  # 插件元数据与 Denial SDK 约束
+├── analysis_options.yaml         # 严格静态分析规则
+├── Makefile                      # 常用本地检查与应用命令
+├── lib/
+│   ├── computer_use_linux_denial.dart
+│   └── src/
+├── test/                         # 4 组纯 Dart 单元测试
 └── docs/
 ```
 

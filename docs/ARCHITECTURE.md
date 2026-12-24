@@ -8,7 +8,7 @@
 computer-use-linux (MCP / CLI)
   │  Session D-Bus (dev.avifenesh.ComputerUseLinux.WindowControl)
   ▼
-WindowControlDBusServer (plugins/computer_use_linux_denial/lib/src/dbus_service.dart)
+WindowControlDBusServer (lib/src/dbus_service.dart)
   ├─ Caller verification (caller_policy.dart: UID + /proc/<pid>/exe prefix)
   ├─ Bounded concurrency (max 8 in-flight, serialized mutations)
   ▼

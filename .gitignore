@@ -7,11 +7,11 @@
 .env.*
 
 # Denial's machine-specific SDK resolution and generated plugin build files
-plugins/*/.dart_tool/
-plugins/*/build/
-plugins/*/.flutter-plugins*
-plugins/*/pubspec_overrides.yaml
-plugins/*/pubspec.lock
+/.dart_tool/
+/build/
+/.flutter-plugins*
+/pubspec_overrides.yaml
+/pubspec.lock
 
 # Editors & OS
 .vscode/

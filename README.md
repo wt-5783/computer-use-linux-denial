@@ -20,7 +20,9 @@ Denial `0.7.10+` 已内置自动化输入协议（**Settings → Remote control*
 
 ## 前置要求
 
-1. **Denial `0.7.10+`** 及匹配版本的 **`denial-plugin-manager`**（Arch 系：`sudo pacman -S denial-plugin-manager`）。
+1. **Denial `0.7.10+`** 及匹配版本的 **`denial-plugin-manager`**：
+   - Arch / Arch ARM / CachyOS / Omarchy：`sudo pacman -S denial-plugin-manager`
+   - NixOS：`programs.denial.plugins.enable = true;`
 2. **[computer-use-linux](https://github.com/agent-sh/computer-use-linux)**（AUR `computer-use-linux-bin` / `computer-use-linux`、npm 或 Cargo 安装均可）。
 3. 截屏与输入工具：`grim`、`ydotool`（用户加入 `input` 组并启用 `systemctl --user enable --now ydotoold`）、`wtype`（用于自动化键盘输入）。
 
@@ -38,12 +40,17 @@ Denial `0.7.10+` 已内置自动化输入协议（**Settings → Remote control*
 ### 方式二：通过 `denial-plugins` CLI 安装
 
 ```bash
-denial-plugins add https://github.com/wt-5783/computer-use-linux-denial.git \
-  --path plugins/computer_use_linux_denial
+denial-plugins add https://github.com/wt-5783/computer-use-linux-denial.git
 denial-plugins apply
 ```
 
-激活过程采用 Denial 官方插件热替换流程，**无需注销、无需重启合成器、不关闭当前窗口**，且保留你原有的其他插件选择。
+激活过程采用 Denial 官方插件热替换流程，**无需注销、无需重启合成器、不关闭当前窗口**，且保留你原有的其他插件选择。首次编译插件通常耗时约 1–2 分钟。
+
+> [!TIP]
+> **中国大陆网络提示**：若 `denial-plugins apply` 卡在 `Resolving packages with Pub`，可配置国内镜像后重试：
+> ```bash
+> PUB_HOSTED_URL=https://pub.flutter-io.cn FLUTTER_STORAGE_BASE_URL=https://storage.flutter-io.cn denial-plugins apply
+> ```
 
 ## 推荐配合配置
 
@@ -56,29 +63,31 @@ denial-plugins apply
 `computer-use-linux` 需要会话总线上的 AT-SPI 服务以读取应用控件树。
 
 > [!NOTE]
-> `at-spi2-core 2.62.2+` 已移除 `/usr/lib/at-spi-bus-launcher` 的 `--a11y=1` 参数，传该参数会导致 `at-spi-dbus-bus.service` 崩溃（`SIGABRT`）。请使用以下配置在启动后通过 `busctl` 启用 `IsEnabled`：
+> `at-spi2-core 2.62.2+` 已移除 `/usr/lib/at-spi-bus-launcher` 的 `--a11y=1` 参数，传该参数会导致 `at-spi-dbus-bus.service` 崩溃（`SIGABRT`）。请使用以下一键配置命令，在启动后通过 `busctl` 启用 `IsEnabled`：
 
-1. 创建 `~/.config/systemd/user/at-spi-dbus-bus.service.d/a11y-enabled.conf`：
-   ```ini
-   [Service]
-   ExecStart=
-   ExecStart=/usr/lib/at-spi-bus-launcher --launch-immediately
-   ExecStartPost=-/usr/bin/busctl --user set-property org.a11y.Bus /org/a11y/bus org.a11y.Status IsEnabled b true
-   ```
-2. 创建 `~/.config/environment.d/96-accessibility.conf`（重新登录后生效）：
-   ```ini
-   QT_ACCESSIBILITY=1
-   QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1
-   ACCESSIBILITY_ENABLED=1
-   GTK_A11Y=atspi
-   ```
-3. 生效服务并开启 toolkit accessibility：
-   ```bash
-   gsettings set org.gnome.desktop.interface toolkit-accessibility true
-   systemctl --user daemon-reload
-   systemctl --user restart at-spi-dbus-bus.service
-   ```
-4. Chromium / Electron 应用需带 `--force-renderer-accessibility` 参数启动才会暴露网页渲染区控件树；从 Electron/Chromium 派生终端运行诊断命令时，需加上 `env -u NO_AT_BRIDGE`。
+```bash
+mkdir -p ~/.config/systemd/user/at-spi-dbus-bus.service.d ~/.config/environment.d
+
+cat > ~/.config/systemd/user/at-spi-dbus-bus.service.d/a11y-enabled.conf <<'EOF'
+[Service]
+ExecStart=
+ExecStart=/usr/lib/at-spi-bus-launcher --launch-immediately
+ExecStartPost=-/usr/bin/busctl --user set-property org.a11y.Bus /org/a11y/bus org.a11y.Status IsEnabled b true
+EOF
+
+cat > ~/.config/environment.d/96-accessibility.conf <<'EOF'
+QT_ACCESSIBILITY=1
+QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1
+ACCESSIBILITY_ENABLED=1
+GTK_A11Y=atspi
+EOF
+
+gsettings set org.gnome.desktop.interface toolkit-accessibility true
+systemctl --user daemon-reload
+systemctl --user restart at-spi-dbus-bus.service
+```
+
+> 环境变量 `96-accessibility.conf` 在重新登录后对所有新启动应用生效。Chromium / Electron 应用需带 `--force-renderer-accessibility` 参数启动才会暴露网页渲染区控件树；从 Electron/Chromium 派生终端运行诊断命令时，需加上 `env -u NO_AT_BRIDGE`。
 
 ## 插件设置
 

@@ -1,4 +1,0 @@
-schema: 1
-plugins:
-  - git: https://github.com/wt-5783/computer-use-linux-denial.git
-    path: plugins/computer_use_linux_denial
